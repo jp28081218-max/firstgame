@@ -1,0 +1,649 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>⚡ MIDNIGHT COURIER: WEB ARENA ENGINE ⚡</title>
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #05050a;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            min-height: 100vh;
+            overflow: hidden;
+            font-family: 'Segoe UI', -apple-system, BlinkMacSystemFont, Roboto, sans-serif;
+        }
+        canvas {
+            background-color: #08080e;
+            border: 2px solid #1a1e34;
+            border-radius: 4px;
+            box-shadow: 0 0 30px rgba(0, 245, 255, 0.15);
+        }
+    </style>
+</head>
+<body>
+
+    <canvas id="gameCanvas" width="950" height="750"></canvas>
+
+<script>
+// ==========================================
+// ENGINE INITIALIZATION & SYSTEM GLOBALS
+// ==========================================
+const canvas = document.getElementById("gameCanvas");
+const ctx = canvas.getContext("2d");
+
+const WIDTH = canvas.width;
+const HEIGHT = canvas.height;
+
+// --- CYBERPUNK PALETTE CONFIG Matrix ---
+const COLOR_BG = "#08080e";
+const COLOR_GRID = "#161424";
+const COLOR_CARD = "#161a2c";
+const COLOR_TEXT = "#f0f4ff";
+const COLOR_MUTED = "#646a8a";
+const COLOR_DANGER = "#ff2e63";   // Neon Pink/Red Firewall
+const COLOR_SHIELD = "#00f5ff";   // Cyan Shield
+const COLOR_PORTAL = "#b92eff";   // Purple Extraction Portal
+const COLOR_CORE = "#ffd300";     // Laser Yellow Data Package
+const COLOR_SCORE = "#39ff14";    // Matrix Lime Green
+
+const SKINS = [
+    { name: "NEON PHANTOM", color: "#00ffcc", desc: "Standard High-Frequency Recon Frame" },
+    { name: "CYBER GLIDE",  color: "#ff007f", desc: "Lightweight Overclocked Agile Rig" },
+    { name: "SOLAR FLARE",  color: "#ff6e00", desc: "Thermal Coated Heavy Spec Prototype" },
+    { name: "SHADOW BLADE", color: "#a050ff", desc: "Stealth Pipeline Infiltration Variant" },
+    { name: "VORTEX RAIDER", color: "#1e90ff", desc: "Shield-Stabilized Cargo Chassis" }
+];
+
+// --- INPUT EVENT HANDLING TRACKERS ---
+const keys = {};
+let selectedSkinIdx = 0;
+let gameState = "MENU"; // MENU, PLAYING, GAME_OVER
+let score = 0;
+let highScore = 0;
+let timeLeft = 40.0;
+let difficultySpeed = 0.0;
+let lastSpawnTime = 0;
+let screenShake = 0;
+
+window.addEventListener("keydown", (e) => {
+    keys[e.code] = true;
+    
+    // Menu States Triggers
+    if (gameState === "MENU") {
+        if (e.code === "ArrowLeft") {
+            selectedSkinIdx = (selectedSkinIdx - 1 + SKINS.length) % SKINS.length;
+        } else if (e.code === "ArrowRight") {
+            selectedSkinIdx = (selectedSkinIdx + 1) % SKINS.length;
+        } else if (e.code === "Space" || e.code === "Enter") {
+            resetGame();
+        }
+    } else if (gameState === "GAME_OVER") {
+        if (e.code === "Space" || e.code === "Enter") {
+            gameState = "MENU";
+        }
+    }
+});
+
+window.addEventListener("keyup", (e) => {
+    keys[e.code] = false;
+});
+
+// ==========================================
+// GRAPHICS ENGINE (VECTOR PARTICLES SYSTEM)
+// ==========================================
+class ParticleEngine {
+    constructor() {
+        this.particles = [];
+    }
+
+    emitTrail(x, y, vx, vy, color) {
+        this.particles.push({
+            x: x, y: y,
+            vx: -vx * 0.4 + (Math.random() * 2 - 1),
+            vy: -vy * 0.4 + (Math.random() * 2 - 1),
+            radius: Math.floor(Math.random() * 4) + 3,
+            alpha: 1.0,
+            decay: Math.random() * 0.04 + 0.03,
+            color: color
+        });
+    }
+
+    emitExplosion(x, y, color) {
+        for (let i = 0; i < 30; i++) {
+            let angle = Math.random() * Math.PI * 2;
+            let speed = Math.random() * 4.5 + 1.5;
+            this.particles.push({
+                x: x, y: y,
+                vx: Math.cos(angle) * speed,
+                vy: Math.sin(angle) * speed,
+                radius: Math.floor(Math.random() * 5) + 3,
+                alpha: 1.0,
+                decay: Math.random() * 0.03 + 0.02,
+                color: color
+            });
+        }
+    }
+
+    updateAndDraw() {
+        for (let i = this.particles.length - 1; i >= 0; i--) {
+            let p = this.particles[i];
+            p.x += p.vx;
+            p.y += p.vy;
+            p.alpha -= p.decay;
+
+            if (p.alpha <= 0) {
+                this.particles.splice(i, 1);
+                continue;
+            }
+
+            ctx.save();
+            ctx.globalAlpha = p.alpha;
+            ctx.fillStyle = p.color;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+            ctx.fill();
+            ctx.restore();
+        }
+    }
+}
+const particles = new ParticleEngine();
+
+// ==========================================
+// ENGINE SIMULATION GAME OBJECT ENTITIES
+// ==========================================
+class FreePlayer {
+    constructor(x, y) {
+        this.x = x;
+        this.y = y;
+        this.vx = 0;
+        this.vy = 0;
+        this.maxSpeed = 7.5;
+        this.acceleration = 0.55;
+        this.friction = 0.92;
+        this.radius = 20;
+        this.shieldActive = false;
+        this.shieldTime = 0;
+        this.hasPackage = false;
+    }
+
+    update() {
+        this.x += this.vx;
+        this.y += this.vy;
+        
+        this.vx *= this.friction;
+        this.vy *= this.friction;
+
+        // Dynamic boundaries locking structures
+        let hudPadding = 85;
+        if (this.x < this.radius + 15) this.x = this.radius + 15;
+        if (this.x > WIDTH - this.radius - 15) this.x = WIDTH - this.radius - 15;
+        if (this.y < this.radius + hudPadding) this.y = this.radius + hudPadding;
+        if (this.y > HEIGHT - this.radius - 15) this.y = HEIGHT - this.radius - 15;
+
+        if (this.shieldActive && Date.now() > this.shieldTime) {
+            this.shieldActive = false;
+        }
+    }
+
+    draw(skin) {
+        let px = this.x;
+        let py = this.y;
+
+        // Render layered visual shields glowing matrices
+        if (this.shieldActive) {
+            ctx.save();
+            ctx.strokeStyle = COLOR_SHIELD;
+            ctx.lineWidth = 2;
+            ctx.shadowBlur = 10;
+            ctx.shadowColor = COLOR_SHIELD;
+            ctx.beginPath();
+            ctx.arc(px, py, 28, 0, Math.PI * 2);
+            ctx.stroke();
+            ctx.restore();
+        }
+
+        // Direction Vector Angle tracking
+        let angle = (Math.abs(this.vx) > 0.2 || Math.abs(this.vy) > 0.2) 
+            ? Math.atan2(this.vy, this.vx) 
+            : -Math.PI / 2;
+
+        let p1_x = px + Math.cos(angle) * 22;
+        let p1_y = py + Math.sin(angle) * 22;
+        let p2_x = px + Math.cos(angle + 2.5) * 16;
+        let p2_y = py + Math.sin(angle + 2.5) * 16;
+        let p3_x = px + Math.cos(angle - 2.5) * 16;
+        let p3_y = py + Math.sin(angle - 2.5) * 16;
+
+        ctx.fillStyle = skin.color;
+        ctx.beginPath();
+        ctx.moveTo(p1_x, p1_y);
+        ctx.lineTo(p2_x, p2_y);
+        ctx.lineTo(p3_x, p3_y);
+        ctx.closePath();
+        ctx.fill();
+
+        // Inner Cutout Geometric Style
+        ctx.fillStyle = COLOR_BG;
+        ctx.beginPath();
+        ctx.moveTo(px + Math.cos(angle) * 8, py + Math.sin(angle) * 8);
+        ctx.lineTo(p2_x, p2_y);
+        ctx.lineTo(p3_x, p3_y);
+        ctx.closePath();
+        ctx.fill();
+
+        // Cargo Indicator Core Node
+        ctx.fillStyle = this.hasPackage ? COLOR_CORE : COLOR_TEXT;
+        ctx.beginPath();
+        ctx.arc(px, py, 5, 0, Math.PI * 2);
+        ctx.fill();
+    }
+}
+
+class FirewallDrone {
+    constructor(targetX, targetY, speedMod) {
+        const edges = ["TOP", "BOTTOM", "LEFT", "RIGHT"];
+        let edge = edges[Math.floor(Math.random() * edges.length)];
+        
+        if (edge === "TOP") { this.x = Math.random() * WIDTH; this.y = 40; }
+        else if (edge === "BOTTOM") { this.x = Math.random() * WIDTH; this.y = HEIGHT + 20; }
+        else if (edge === "LEFT") { this.x = -20; this.y = Math.random() * (HEIGHT - 85) + 85; }
+        else { this.x = WIDTH + 20; this.y = Math.random() * (HEIGHT - 85) + 85; }
+
+        let angle = Math.atan2(targetY - this.y, targetX - this.x);
+        let speed = (Math.random() * 2.0 + 2.5) + speedMod;
+        this.vx = Math.cos(angle) * speed;
+        this.vy = Math.sin(angle) * speed;
+        this.size = Math.random() * 8 + 18;
+    }
+
+    update() {
+        this.x += this.vx;
+        this.y += this.vy;
+    }
+
+    draw() {
+        ctx.save();
+        ctx.translate(this.x, this.y);
+        ctx.rotate(Date.now() * 0.003);
+        
+        ctx.strokeStyle = COLOR_DANGER;
+        ctx.lineWidth = 2;
+        ctx.strokeRect(-this.size/2, -this.size/2, this.size, this.size);
+        
+        ctx.fillStyle = COLOR_DANGER;
+        ctx.beginPath();
+        ctx.arc(0, 0, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+    }
+}
+
+class DataCore {
+    constructor() {
+        this.x = Math.random() * (WIDTH - 120) + 60;
+        this.y = Math.random() * (HEIGHT - 190) + 130;
+        this.radius = 12;
+    }
+
+    draw() {
+        let pulse = Math.abs(Math.sin(Date.now() * 0.008) * 6);
+        
+        ctx.save();
+        ctx.fillStyle = COLOR_CORE;
+        ctx.globalAlpha = 0.25;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.radius + pulse, 0, Math.PI * 2);
+        ctx.fill();
+        
+        ctx.globalAlpha = 1.0;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+        ctx.fill();
+        
+        ctx.strokeStyle = COLOR_TEXT;
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.radius - 4, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+    }
+}
+
+class ExtractionPortal {
+    constructor() {
+        this.x = Math.random() * (WIDTH - 160) + 80;
+        this.y = Math.random() * (HEIGHT - 230) + 150;
+        this.radius = 35;
+    }
+
+    draw() {
+        let rot = Date.now() * 0.002;
+        
+        ctx.save();
+        ctx.strokeStyle = COLOR_PORTAL;
+        ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+        ctx.stroke();
+        
+        // Inner spinning vector layout rings
+        for (let i = 0; i < 3; i++) {
+            let a = rot + (i * (Math.PI * 2 / 3));
+            let sx = this.x + Math.cos(a) * this.radius;
+            let sy = this.y + Math.sin(a) * this.radius;
+            ctx.lineWidth = 1.5;
+            ctx.beginPath();
+            ctx.moveTo(this.x, this.y);
+            ctx.lineTo(sx, sy);
+            ctx.stroke();
+        }
+        
+        ctx.fillStyle = COLOR_TEXT;
+        ctx.beginPath();
+        ctx.arc(this.x, this.y, 8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+    }
+}
+
+// ==========================================
+// SYSTEM CORE APP FLOW LOGIC CONTROLS
+// ==========================================
+let player, firewalls, dataCore, portal;
+
+function resetGame() {
+    player = new FreePlayer(WIDTH / 2, HEIGHT / 2);
+    firewalls = [];
+    dataCore = new DataCore();
+    portal = null;
+    score = 0;
+    timeLeft = 40.0;
+    difficultySpeed = 0.0;
+    lastSpawnTime = Date.now();
+    gameState = "PLAYING";
+}
+
+let lastTime = performance.now();
+
+function engineLoop(timestamp) {
+    let dt = (timestamp - lastTime) / 1000;
+    lastTime = timestamp;
+
+    update(dt);
+    draw();
+
+    requestAnimationFrame(engineLoop);
+}
+
+function update(dt) {
+    if (gameState !== "PLAYING") return;
+
+    timeLeft -= dt;
+    difficultySpeed += 0.015 * dt;
+
+    if (timeLeft <= 0) {
+        gameState = "GAME_OVER";
+        if (score > highScore) highScore = score;
+        return;
+    }
+
+    // Process Key Input continuous states
+    if (keys["ArrowLeft"] || keys["KeyA"]) player.vx -= player.acceleration;
+    if (keys["ArrowRight"] || keys["KeyD"]) player.vx += player.acceleration;
+    if (keys["ArrowUp"] || keys["KeyW"]) player.vy -= player.acceleration;
+    if (keys["ArrowDown"] || keys["KeyS"]) player.vy += player.acceleration;
+
+    player.update();
+
+    // Thrust Trails Generation Emits
+    if (Math.abs(player.vx) > 0.5 || Math.abs(player.vy) > 0.5) {
+        particles.emitTrail(player.x, player.y, player.vx, player.vy, SKINS[selectedSkinIdx].color);
+    }
+
+    // Threat Spawning Pipelines
+    let now = Date.now();
+    let spawnRate = Math.max(450, 950 - Math.floor(difficultySpeed * 120));
+    if (now - lastSpawnTime > spawnRate) {
+        firewalls.push(new FirewallDrone(player.x, player.y, difficultySpeed));
+        
+        if (Math.random() < 0.12 && !player.shieldActive) {
+            player.shieldActive = true;
+            player.shieldTime = now + 4000;
+        }
+        lastSpawnTime = now;
+    }
+
+    // Collision Resolution Matrices
+    // 1. Data Core Intercept
+    if (dataCore) {
+        let dist = Math.hypot(player.x - dataCore.x, player.y - dataCore.y);
+        if (dist < player.radius + dataCore.radius) {
+            player.hasPackage = true;
+            dataCore = null;
+            portal = new ExtractionPortal();
+            particles.emitExplosion(player.x, player.y, COLOR_CORE);
+        }
+    }
+
+    // 2. Portal Extraction Verification
+    if (portal && player.hasPackage) {
+        let dist = Math.hypot(player.x - portal.x, player.y - portal.y);
+        if (dist < player.radius + portal.radius - 5) {
+            player.hasPackage = false;
+            portal = null;
+            dataCore = new DataCore();
+            score += 250;
+            timeLeft = Math.min(99.0, timeLeft + 10.0);
+            particles.emitExplosion(player.x, player.y, COLOR_PORTAL);
+            screenShake = 8;
+        }
+    }
+
+    // 3. Enemy Firewall Intersection Hits Check
+    for (let i = firewalls.length - 1; i >= 0; i--) {
+        let f = firewalls[i];
+        f.update();
+
+        // Standard boundary reaper
+        if (f.x < -60 || f.x > WIDTH + 60 || f.y < -60 || f.y > HEIGHT + 60) {
+            firewalls.splice(i, 1);
+            continue;
+        }
+
+        let dist = Math.hypot(player.x - f.x, player.y - f.y);
+        if (dist < player.radius + f.size - 4) {
+            if (player.shieldActive) {
+                player.shieldActive = false;
+                firewalls.splice(i, 1);
+                particles.emitExplosion(f.x, f.y, COLOR_SHIELD);
+                screenShake = 12;
+            } else {
+                particles.emitExplosion(player.x, player.y, COLOR_DANGER);
+                gameState = "GAME_OVER";
+                if (score > highScore) highScore = score;
+                return;
+            }
+        }
+    }
+
+    if (screenShake > 0) screenShake--;
+}
+
+// ==========================================
+// RENDERING INTERFACES (CANVAS HUD DRAW CODES)
+// ==========================================
+function draw() {
+    ctx.save();
+    
+    // Apply camera shake logic matrices translations
+    if (screenShake > 0) {
+        let dx = Math.floor(Math.random() * screenShake * 2) - screenShake;
+        let dy = Math.floor(Math.random() * screenShake * 2) - screenShake;
+        ctx.translate(dx, dy);
+    }
+
+    ctx.fillStyle = COLOR_BG;
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+    if (gameState === "MENU") {
+        drawMenu();
+    } else {
+        drawGameplayArena();
+    }
+
+    particles.updateAndDraw(ctx);
+
+    if (gameState === "GAME_OVER") {
+        drawGameOver();
+    }
+
+    ctx.restore();
+}
+
+function drawGameplayArena() {
+    // Structural System Vector Grid Blocks Rendering
+    let spacing = 64;
+    ctx.strokeStyle = COLOR_GRID;
+    ctx.lineWidth = 1;
+    for (let x = 0; x < WIDTH; x += spacing) {
+        ctx.beginPath(); ctx.moveTo(x, 80); ctx.lineTo(x, HEIGHT); ctx.stroke();
+    }
+    for (let y = 80; y < HEIGHT; y += spacing) {
+        ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(WIDTH, y); ctx.stroke();
+    }
+
+    // Entities Layer draws
+    if (dataCore) dataCore.draw();
+    if (portal) portal.draw();
+    firewalls.forEach(f => f.draw());
+    player.draw(SKINS[selectedSkinIdx]);
+
+    // Top Level Flat UI HUD bars drawing
+    ctx.fillStyle = "rgba(12, 14, 26, 0.92)";
+    ctx.fillRect(0, 0, WIDTH, 80);
+    ctx.strokeStyle = COLOR_MUTED;
+    ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(0, 80); ctx.lineTo(WIDTH, 80); ctx.stroke();
+
+    // Data elements rendering text strings
+    ctx.fillStyle = COLOR_MUTED;
+    ctx.font = "bold 13px 'Segoe UI'";
+    ctx.fillText("ENCRYPTED PACKETS DATA VALUE", 35, 30);
+    ctx.fillStyle = COLOR_SCORE;
+    ctx.font = "bold 24px 'Segoe UI'";
+    ctx.fillText(String(score).padStart(6, '0'), 35, 58);
+
+    let tColor = timeLeft < 10 ? COLOR_DANGER : COLOR_CORE;
+    ctx.fillStyle = COLOR_MUTED;
+    ctx.font = "bold 13px 'Segoe UI'";
+    ctx.fillText("NETWORK OVERRIDE TERMINATION TIMELINE", WIDTH - 340, 30);
+    ctx.fillStyle = tColor;
+    ctx.font = "bold 24px 'Segoe UI'";
+    ctx.fillText(`${Math.max(0, timeLeft).toFixed(2)}s", WIDTH - 340, 58);
+
+    // Context Status Engine Text Indicators
+    if (player.hasPackage) {
+        ctx.fillStyle = COLOR_PORTAL;
+        ctx.font = "bold 13px 'Segoe UI'";
+        ctx.fillText("⚠️ ENCRYPTION DATA SECURED // REACH EXTRAC_PORTAL INSTANTLY", WIDTH / 2 - 200, 48);
+    } else {
+        ctx.fillStyle = COLOR_SHIELD;
+        ctx.font = "bold 13px 'Segoe UI'";
+        ctx.fillText("📡 SCANNING RADAR VECTORS FOR DATA COMPONENT CORES...", WIDTH / 2 - 200, 48);
+    }
+}
+
+function drawMenu() {
+    ctx.fillStyle = COLOR_TEXT;
+    ctx.font = "bold 52px 'Segoe UI'";
+    ctx.fillText("MIDNIGHT COURIER", WIDTH / 2 - 240, 160);
+
+    ctx.fillStyle = COLOR_MUTED;
+    ctx.font = "bold 14px 'Segoe UI'";
+    ctx.fillText("ARENA ROAMING MATRIX ARCHITECTURE // 2D PHYSICAL AXES", WIDTH / 2 - 225, 200);
+
+    // Card frame previews layout bounds
+    let cx = WIDTH / 2 - 240, cy = 260, cw = 480, ch = 280;
+    ctx.fillStyle = COLOR_CARD;
+    ctx.fillRect(cx, cy, cw, ch);
+    ctx.strokeStyle = COLOR_MUTED;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(cx, cy, cw, ch);
+
+    let skin = SKINS[selectedSkinIdx];
+    let mx = WIDTH / 2, my = cy + 90;
+
+    // Spinning Preview Character Core
+    ctx.save();
+    ctx.translate(mx, my);
+    ctx.rotate(Date.now() * 0.002);
+    ctx.strokeStyle = skin.color;
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(Math.cos(0)*22, Math.sin(0)*22);
+    ctx.lineTo(Math.cos(2.4)*16, Math.sin(2.4)*16);
+    ctx.lineTo(Math.cos(-2.4)*16, Math.sin(-2.4)*16);
+    ctx.closePath();
+    ctx.stroke();
+    ctx.fillStyle = COLOR_TEXT;
+    ctx.beginPath(); ctx.arc(0, 0, 4, 0, Math.PI*2); ctx.fill();
+    ctx.restore();
+
+    ctx.fillStyle = skin.color;
+    ctx.font = "bold 26px 'Segoe UI'";
+    ctx.fillText(skin.name, WIDTH / 2 - ctx.measureText(skin.name).width / 2, cy + 165);
+
+    ctx.fillStyle = COLOR_TEXT;
+    ctx.font = "14px 'Segoe UI'";
+    ctx.fillText(skin.desc, WIDTH / 2 - ctx.measureText(skin.desc).width / 2, cy + 205);
+
+    ctx.fillStyle = COLOR_MUTED;
+    ctx.font = "bold 12px 'Segoe UI'";
+    ctx.fillText("< USE LEFT / RIGHT ARROWS TO PREVIEW FRAME NODES >", WIDTH / 2 - 185, cy + 250);
+
+    // Pulsing Prompts system draw
+    let pulse = Math.abs(Math.sin(Date.now() * 0.006));
+    ctx.save();
+    ctx.globalAlpha = pulse * 0.6 + 0.4;
+    ctx.fillStyle = COLOR_SHIELD;
+    ctx.font = "bold 16px 'Segoe UI'";
+    let startTxt = "PRESS SPACEBAR OR ENTER TO INITIATE SYSTEM OVERRIDE";
+    ctx.fillText(startTxt, WIDTH / 2 - ctx.measureText(startTxt).width / 2, 600);
+    ctx.restore();
+}
+
+function drawGameOver() {
+    ctx.fillStyle = "rgba(6, 6, 14, 0.92)";
+    ctx.fillRect(0, 0, WIDTH, HEIGHT);
+
+    ctx.fillStyle = COLOR_DANGER;
+    ctx.font = "bold 44px 'Segoe UI'";
+    ctx.fillText("CONNECTION MATRIX BREAKDOWN", WIDTH / 2 - ctx.measureText("CONNECTION MATRIX BREAKDOWN").width / 2, HEIGHT / 2 - 80);
+
+    ctx.fillStyle = COLOR_TEXT;
+    ctx.font = "18px 'Segoe UI'";
+    let sTxt = `Harvested Data Packets Node Value: ${score}`;
+    ctx.fillText(sTxt, WIDTH / 2 - ctx.measureText(sTxt).width / 2, HEIGHT / 2);
+
+    ctx.fillStyle = COLOR_SCORE;
+    let hTxt = `System Peak Integrity High Score: ${highScore}`;
+    ctx.fillText(hTxt, WIDTH / 2 - ctx.measureText(hTxt).width / 2, HEIGHT / 2 + 35);
+
+    ctx.fillStyle = COLOR_MUTED;
+    ctx.font = "14px 'Segoe UI'";
+    let rTxt = "PRESS ENTER OR SPACEBAR TO RETURN TO ARCHETYPE SELECTION";
+    ctx.fillText(rTxt, WIDTH / 2 - ctx.measureText(rTxt).width / 2, HEIGHT / 2 + 130);
+}
+
+// Launch Loop Execution Systems
+requestAnimationFrame(engineLoop);
+</script>
+</body>
+</html>
